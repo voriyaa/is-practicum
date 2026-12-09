@@ -1,0 +1,17 @@
+---
+- hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Build app image
+      ansible.builtin.command: docker build -t lab4-app:1.0 '{{ playbook_dir }}/../lab2'
+
+    - name: Load image into kind
+      ansible.builtin.command: kind load docker-image lab4-app:1.0 --name lab4
+
+    - name: Apply manifests
+      ansible.builtin.command: kubectl --context kind-lab4 apply -k '{{ playbook_dir }}'
+
+    - name: Wait for nginx
+      ansible.builtin.command: kubectl --context kind-lab4 rollout status deployment/nginx --timeout=300s
+      changed_when: false
