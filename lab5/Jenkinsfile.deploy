@@ -1,0 +1,42 @@
+pipeline {
+    agent any
+
+    options {
+        disableConcurrentBuilds()
+    }
+
+    parameters {
+        string(name: 'VERSION', defaultValue: '', description: 'Build number')
+    }
+
+    stages {
+        stage('Download from Nexus') {
+            steps {
+                script {
+                    if (!(params.VERSION ==~ /[1-9][0-9]*/)) {
+                        error('VERSION must be a build number')
+                    }
+                }
+                deleteDir()
+                withCredentials([usernamePassword(credentialsId: 'nexus_cred', usernameVariable: 'NEXUS_USER', passwordVariable: 'NEXUS_PASS')]) {
+                    sh '''
+                        set +x
+                        curl -fsS --user "$NEXUS_USER:$NEXUS_PASS" \
+                            -o "app-$VERSION.tar.gz" "$NEXUS_URL/repository/lab5/app-$VERSION.tar.gz"
+                    '''
+                }
+            }
+        }
+
+        stage('Run Ansible') {
+            steps {
+                withCredentials([string(credentialsId: 'deploy_ssh', variable: 'SSH_PASSWORD')]) {
+                    sh '''
+                        ansible-playbook -i app-node, /repo/lab5/ansible/site.yml \
+                            -e "release=$VERSION" -e "artifact=$WORKSPACE/app-$VERSION.tar.gz"
+                    '''
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,62 @@
+pipeline {
+    agent any
+
+    options {
+        disableConcurrentBuilds()
+    }
+
+    stages {
+        stage('Build') {
+            steps {
+                deleteDir()
+                sh '''
+                    mkdir src
+                    cp /repo/lab2/app/app.py /repo/lab2/app/requirements.txt src/
+                    cp -r /repo/lab5/tests tests
+                    python3 -m compileall -q src
+                    tar -czf "app-$BUILD_NUMBER.tar.gz" -C src app.py requirements.txt
+
+                    python3 -m venv .venv
+                    .venv/bin/pip install -q -r src/requirements.txt -r /repo/lab5/requirements-ci.txt
+                '''
+            }
+        }
+
+        stage('Ruff') {
+            steps {
+                sh '.venv/bin/ruff check src tests'
+            }
+        }
+
+        stage('Tests') {
+            steps {
+                sh 'PYTHONPATH=src .venv/bin/pytest tests --junitxml=junit.xml --alluredir=allure-results'
+            }
+            post {
+                always {
+                    junit 'junit.xml'
+                    allure commandline: 'allure', results: [[path: 'allure-results']]
+                }
+            }
+        }
+
+        stage('Upload to Nexus') {
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'nexus_cred', usernameVariable: 'NEXUS_USER', passwordVariable: 'NEXUS_PASS')]) {
+                    sh '''
+                        set +x
+                        curl -sS --fail-with-body --user "$NEXUS_USER:$NEXUS_PASS" \
+                            --upload-file "app-$BUILD_NUMBER.tar.gz" \
+                            "$NEXUS_URL/repository/lab5/app-$BUILD_NUMBER.tar.gz"
+                    '''
+                }
+            }
+        }
+
+        stage('Deploy') {
+            steps {
+                build job: 'lab5-deploy', parameters: [string(name: 'VERSION', value: env.BUILD_NUMBER)]
+            }
+        }
+    }
+}
