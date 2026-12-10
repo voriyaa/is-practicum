@@ -1,0 +1,68 @@
+---
+- hosts: all
+  gather_facts: false
+  vars:
+    ansible_user: app
+    ansible_password: "{{ lookup('ansible.builtin.env', 'SSH_PASSWORD') }}"
+    ansible_python_interpreter: /usr/bin/python3
+    ansible_ssh_common_args: -o UserKnownHostsFile=/run/ssh_known_hosts -o StrictHostKeyChecking=yes
+    release_dir: "/home/app/releases/{{ release }}"
+    current: /home/app/current
+  tasks:
+    - name: Create release directory
+      ansible.builtin.file:
+        path: "{{ release_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: Unpack app
+      ansible.builtin.unarchive:
+        src: "{{ artifact }}"
+        dest: "{{ release_dir }}"
+
+    - name: Install dependencies
+      ansible.builtin.pip:
+        requirements: "{{ release_dir }}/requirements.txt"
+        virtualenv: "{{ release_dir }}/.venv"
+        virtualenv_command: python3 -m venv
+
+    - name: Find current release
+      ansible.builtin.stat:
+        path: "{{ current }}"
+      register: previous
+
+    - name: Start new release
+      block:
+        - name: Switch current release
+          ansible.builtin.file:
+            src: "{{ release_dir }}"
+            dest: "{{ current }}"
+            state: link
+
+        - name: Restart app
+          ansible.builtin.command: supervisorctl -c /etc/supervisor/lab5.conf restart app
+
+        - name: Check app
+          ansible.builtin.uri:
+            url: http://localhost:8080/health
+          register: health
+          until: health.status == 200
+          retries: 5
+          delay: 2
+      rescue:
+        - name: Restore current release
+          ansible.builtin.file:
+            src: "{{ previous.stat.lnk_source | default(omit) }}"
+            path: "{{ current }}"
+            state: "{{ 'link' if previous.stat.exists else 'absent' }}"
+
+        - name: Restore app process
+          ansible.builtin.command: >-
+            supervisorctl -c /etc/supervisor/lab5.conf
+            {{ 'restart' if previous.stat.exists else 'stop' }} app
+          register: restore
+          failed_when: previous.stat.exists and restore.rc != 0
+
+        - name: Report failed release
+          ansible.builtin.fail:
+            msg: "Release {{ release }} failed to start"
